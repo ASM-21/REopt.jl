@@ -391,7 +391,7 @@ function add_energy_tier_constraints(m, p; _n="")
     ## Constraint (10c): One tier must be full before any usage in next tier
     @constraint(m, [mth in p.months, tier in 2:p.s.electric_tariff.n_energy_tiers],
         b[mth, tier] * bigM_energy_tier_limits[mth, tier-1] - 
-        sum( m[Symbol("dvGridPurchase"*_n)][ts, tier-1] for ts in p.s.electric_tariff.time_steps_monthly[mth]) 
+        p.hours_per_time_step * sum( m[Symbol("dvGridPurchase"*_n)][ts, tier-1] for ts in p.s.electric_tariff.time_steps_monthly[mth]) 
         <= 0
     )
     # TODO implement NewMaxUsageInTier
