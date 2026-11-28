@@ -330,7 +330,7 @@ end
 
 function add_mincharge_constraint(m, p; _n="")
     @constraint(m, 
-        m[Symbol("MinChargeAdder"*_n)] >= m[Symbol("TotalMinCharge"*_n)] - ( m[Symbol("TotalEnergyChargesUtil"*_n)] + 
+        m[Symbol("MinChargeAdder"*_n)] >= p.pwf_e * m[Symbol("TotalMinCharge"*_n)] - ( m[Symbol("TotalEnergyChargesUtil"*_n)] + 
         m[Symbol("TotalDemandCharges"*_n)] + m[Symbol("TotalExportBenefit"*_n)] + m[Symbol("TotalFixedCharges"*_n)] )
     )
 end
