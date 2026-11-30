@@ -2101,6 +2101,36 @@ else  # run HiGHS tests
                 GC.gc()
             end
 
+            @testset "Monthly minimum charge applies to each month" begin
+                # $0.12/kWh, $10/month fixed, $25/month minimum. 300 kWh/month Jan-Jun ($46 each)
+                # and 50 kWh/month Jul-Dec ($16 each, so $9 added each month): 6 * 46 + 6 * 25 = 426.
+                # Comparing 12 * 25 = 300 with the year's 372 would add nothing.
+                flat_schedule = [zeros(Int, 24) for _ in 1:12]
+                days_2023 = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+                monthly_kwh = [300, 300, 300, 300, 300, 300, 50, 50, 50, 50, 50, 50]
+                loads_kw = vcat([fill(monthly_kwh[mth] / (24 * days_2023[mth]), 24 * days_2023[mth]) for mth in 1:12]...)
+                function min_charge_run(units, mincharge)
+                    u = Dict("energyratestructure" => [[Dict("rate" => 0.12)]], "energyweekdayschedule" => flat_schedule,
+                             "energyweekendschedule" => flat_schedule, "fixedchargefirstmeter" => 10.0,
+                             "fixedchargeunits" => "\$/month", "mincharge" => mincharge, "minchargeunits" => units)
+                    d = Dict("Site" => Dict("latitude" => 39.29, "longitude" => -76.61),
+                             "ElectricLoad" => Dict("loads_kw" => loads_kw, "year" => 2023),
+                             "ElectricTariff" => Dict("urdb_response" => u))
+                    m = Model(optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false, "log_to_console" => false))
+                    r = run_reopt(m, REoptInputs(Scenario(d)))
+                    finalize(backend(m))
+                    empty!(m)
+                    GC.gc()
+                    return r
+                end
+                r = min_charge_run("\$/month", 25.0)
+                @test r["ElectricTariff"]["year_one_min_charge_adder_before_tax"] ≈ 54.0 atol=0.01
+                @test r["ElectricTariff"]["year_one_bill_before_tax"] ≈ 426.0 atol=0.01
+                # An annual minimum still applies to the year: 500 - 372 = 128.
+                r = min_charge_run("\$/year", 500.0)
+                @test r["ElectricTariff"]["year_one_min_charge_adder_before_tax"] ≈ 128.0 atol=0.01
+            end
+
             @testset "Leap-year December TOU demand windows" begin
                 # Demand is charged 2-7 pm only; base load 1 kW with a single 100 kW hour.
                 # 2024 profiles keep Feb 29 and drop Dec 31, so Nov 30 is profile day 335 (1-based).

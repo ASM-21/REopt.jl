@@ -336,6 +336,75 @@ function add_mincharge_constraint(m, p; _n="")
 end
 
 
+"""
+    monthly_export_benefit(m, p, mth; _n="")
+
+Year-one export credit in month `mth` (negative, like `TotalExportBenefit`). Exports in a bin that is
+switched off by `binNEM` or `binWHL` are forced to zero, so summing export rates times exports gives
+the month's credit whether or not those binaries exist.
+"""
+function monthly_export_benefit(m, p, mth; _n="")
+    if isempty(p.s.electric_tariff.export_bins) || (isempty(p.techs.elec) && isempty(p.s.storage.types.elec))
+        return 0
+    end
+    @expression(m, p.hours_per_time_step * sum(
+        p.s.electric_tariff.export_rates[bin][ts] * (
+            sum(m[Symbol("dvProductionToGrid"*_n)][t, bin, ts] for t in p.techs_by_exportbin[bin]; init=0) +
+            sum(m[Symbol("dvStorageToGrid"*_n)][b, bin, ts] for b in p.storage_by_exportbin[bin]; init=0)
+        ) for bin in p.s.electric_tariff.export_bins, ts in p.s.electric_tariff.time_steps_monthly[mth]; init=0)
+    )
+end
+
+
+"""
+    add_monthly_mincharge_constraints(m, p; _n="")
+
+Applies **min_monthly_charge** to each month's bill, as tariffs do, instead of applying 12 times the
+monthly minimum to the year. `dvMinChargeAdderMonth[mth]` is the year-one amount added in month `mth`:
+the minimum less that month's energy, demand, fixed and export charges, or zero. An **annual_min_charge**
+is then applied to the year-one bill including those monthly adders. The two adders are combined into
+the lifecycle `MinChargeAdder` so the objective and results are unchanged.
+Coincident peak charges are left out of the comparison, as in `add_mincharge_constraint`.
+"""
+function add_monthly_mincharge_constraints(m, p; _n="")
+    et = p.s.electric_tariff
+    dv = "dvMinChargeAdderMonth"*_n
+    m[Symbol(dv)] = @variable(m, [p.months], lower_bound = 0, base_name = dv)
+
+    ratchet_month = Dict{Int, Int}()
+    if !isempty(et.tou_demand_rates)
+        for r in p.ratchets
+            ts1 = first(et.tou_demand_ratchet_time_steps[r])
+            ratchet_month[r] = findfirst(mth -> ts1 in et.time_steps_monthly[mth], p.months)
+        end
+    end
+
+    monthly_bill = Dict{Int, Any}()
+    for mth in p.months
+        energy = @expression(m, p.hours_per_time_step * sum(et.energy_rates[ts, tier] * m[Symbol("dvGridPurchase"*_n)][ts, tier]
+            for ts in et.time_steps_monthly[mth], tier in 1:et.n_energy_tiers))
+        flat_demand = isempty(et.monthly_demand_rates) ? 0 : @expression(m,
+            sum(et.monthly_demand_rates[mth, t] * m[Symbol("dvPeakDemandMonth"*_n)][mth, t] for t in 1:et.n_monthly_demand_tiers))
+        tou_demand = isempty(et.tou_demand_rates) ? 0 : @expression(m,
+            sum(et.tou_demand_rates[r, tier] * m[Symbol("dvPeakDemandTOU"*_n)][r, tier]
+                for r in p.ratchets, tier in 1:et.n_tou_demand_tiers if ratchet_month[r] == mth; init=0))
+        monthly_bill[mth] = @expression(m, energy + flat_demand + tou_demand + et.fixed_monthly_charge +
+            monthly_export_benefit(m, p, mth; _n=_n))
+        @constraint(m, m[Symbol(dv)][mth] >= et.min_monthly_charge - monthly_bill[mth])
+    end
+
+    if et.annual_min_charge >= 1e-2
+        dva = "dvMinChargeAdderAnnual"*_n
+        m[Symbol(dva)] = @variable(m, lower_bound = 0, base_name = dva)
+        @constraint(m, m[Symbol(dva)] >= et.annual_min_charge -
+            sum(monthly_bill[mth] + m[Symbol(dv)][mth] for mth in p.months))
+        @constraint(m, m[Symbol("MinChargeAdder"*_n)] == p.pwf_e * (sum(m[Symbol(dv)][mth] for mth in p.months) + m[Symbol(dva)]))
+    else
+        @constraint(m, m[Symbol("MinChargeAdder"*_n)] == p.pwf_e * sum(m[Symbol(dv)][mth] for mth in p.months))
+    end
+end
+
+
 function add_simultaneous_export_import_constraint(m, p; _n="")
     if solver_is_compatible_with_indicator_constraints(p.s.settings.solver_name)
         @constraint(m, NoGridPurchasesBinary[ts in p.time_steps],
@@ -493,8 +562,10 @@ function add_elec_utility_expressions(m, p; _n="")
         m[Symbol("TotalMinCharge"*_n)] = 12 * p.s.electric_tariff.min_monthly_charge
     end
 
-	if m[Symbol("TotalMinCharge"*_n)] >= 1e-2
-		add_mincharge_constraint(m, p)
+	if p.s.electric_tariff.min_monthly_charge >= 1e-2 && !isempty(p.s.electric_tariff.time_steps_monthly)
+		add_monthly_mincharge_constraints(m, p; _n=_n)
+	elseif m[Symbol("TotalMinCharge"*_n)] >= 1e-2
+		add_mincharge_constraint(m, p; _n=_n)
 	else
 		@constraint(m, m[Symbol("MinChargeAdder"*_n)] == 0)
 	end

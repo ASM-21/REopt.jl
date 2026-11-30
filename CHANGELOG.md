@@ -24,6 +24,11 @@ Classify the change according to the following categories:
     ### Deprecated
     ### Removed
 
+## monthly-min-charge
+### Fixed
+- `src/constraints/electric_utility_constraints.jl`: **min_monthly_charge** is applied to each month's energy, demand, fixed and export charges, as tariffs apply it, through a new _dvMinChargeAdderMonth_ variable. It was applied as 12 times the monthly minimum against the year's total, so customers with low months (for example net-metered PV in summer) were billed less than the tariff minimum. An **annual_min_charge** is applied to the year-one bill including the monthly adders. **year_one_min_charge_adder_before_tax** and **lifecycle_min_charge_adder_after_tax** are unchanged in meaning.
+- `src/constraints/electric_utility_constraints.jl`: `add_mincharge_constraint` is passed the node suffix _n_.
+
 ## tariff-fixes
 ### Fixed
 - `src/constraints/electric_utility_constraints.jl`: URDB tier **max** values are read as cumulative upper bounds, as URDB stores them. They were read as the size of each tier, which mis-billed every rate with three or more energy or demand tiers. The reported **energy_rate_tier_limits** are unchanged.
